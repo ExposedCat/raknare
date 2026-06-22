@@ -3,7 +3,7 @@ import { Bot, type Context as GrammyContext } from "grammy";
 import { I18n, type I18nFlavor } from "grammy-i18n";
 import { chatComposer } from "./features/chat.ts";
 import type { Database } from "./features/database.ts";
-import { stateComposer } from "./features/state.ts";
+import { versusComposer } from "./features/versus.ts";
 
 export type Context = GrammyContext &
 	I18nFlavor & {
@@ -18,6 +18,9 @@ export function initBot(token: string, database: Database) {
 	const i18n = new I18n<Context>({
 		directory: "locales",
 		defaultLocale: "en",
+		fluentBundleOptions: {
+			useIsolating: false,
+		},
 	});
 
 	bot.use((ctx, next) => {
@@ -28,7 +31,7 @@ export function initBot(token: string, database: Database) {
 	bot.use(i18n);
 
 	bot.use(chatComposer);
-	bot.use(stateComposer);
+	bot.use(versusComposer);
 
 	bot.catch((error) => logError("Grammy error", { error }));
 

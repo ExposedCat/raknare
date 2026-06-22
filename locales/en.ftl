@@ -1,3 +1,9 @@
-start = Hello, {$name}!
-
-stop = Goodbye, {$name}!
+versus-usage = Usage: /versus name id a,b,c,...
+versus-invalid-id = Invalid id "{$id}". Use lowercase letters, numbers, or _, max 10 chars.
+versus-already-exists = /{$id} already exists here.
+versus-empty = No versus yet.
+versus-list-item = - {$name} /versus_{$id}
+versus-unknown = Unknown versus.
+versus-option-item = - {$label} {$score} /v{$id}_{$index}
+versus-invalid-amount = Amount must be a positive whole number.
+versus-option-unknown = Unknown versus option.

@@ -8,6 +8,18 @@ export type DatabaseSchema = {
 	chats: {
 		id: ReadonlyColumn<number>;
 	};
+	versuses: {
+		chat_id: number;
+		id: string;
+		name: string;
+	};
+	versus_options: {
+		chat_id: number;
+		versus_id: string;
+		option_index: number;
+		label: string;
+		score: number;
+	};
 };
 
 export type Database = Kysely<DatabaseSchema>;
@@ -20,6 +32,39 @@ async function migrate(database: Database) {
 		.createTable("chats")
 		.ifNotExists()
 		.addColumn("id", "integer", (column) => column.primaryKey())
+		.execute();
+
+	await database.schema
+		.createTable("versuses")
+		.ifNotExists()
+		.addColumn("chat_id", "integer", (column) => column.notNull())
+		.addColumn("id", "text", (column) => column.notNull())
+		.addColumn("name", "text", (column) => column.notNull())
+		.addPrimaryKeyConstraint("versuses_pk", ["chat_id", "id"])
+		.addForeignKeyConstraint("versuses_chat_id_fk", ["chat_id"], "chats", [
+			"id",
+		])
+		.execute();
+
+	await database.schema
+		.createTable("versus_options")
+		.ifNotExists()
+		.addColumn("chat_id", "integer", (column) => column.notNull())
+		.addColumn("versus_id", "text", (column) => column.notNull())
+		.addColumn("option_index", "integer", (column) => column.notNull())
+		.addColumn("label", "text", (column) => column.notNull())
+		.addColumn("score", "integer", (column) => column.notNull().defaultTo(0))
+		.addPrimaryKeyConstraint("versus_options_pk", [
+			"chat_id",
+			"versus_id",
+			"option_index",
+		])
+		.addForeignKeyConstraint(
+			"versus_options_versus_fk",
+			["chat_id", "versus_id"],
+			"versuses",
+			["chat_id", "id"],
+		)
 		.execute();
 }
 
