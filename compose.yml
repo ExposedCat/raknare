@@ -1,0 +1,25 @@
+version: "3.8"
+
+services:
+  app:
+    build:
+      context: .
+      dockerfile: Containerfile
+    image: localhost/raknare:latest
+    container_name: raknare-app
+    restart: always
+    env_file: .env
+    environment:
+      SQLITE_PATH: /data/raknare.sqlite
+    networks:
+      - app
+    volumes:
+      - sqlite-data:/data
+
+volumes:
+  sqlite-data:
+    name: raknare-sqlite-data
+
+networks:
+  app:
+    name: raknare-app
