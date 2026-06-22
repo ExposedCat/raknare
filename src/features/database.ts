@@ -12,6 +12,7 @@ export type DatabaseSchema = {
 		chat_id: number;
 		id: string;
 		name: string;
+		updated_at: number;
 	};
 	versus_options: {
 		chat_id: number;
@@ -40,11 +41,25 @@ async function migrate(database: Database) {
 		.addColumn("chat_id", "integer", (column) => column.notNull())
 		.addColumn("id", "text", (column) => column.notNull())
 		.addColumn("name", "text", (column) => column.notNull())
+		.addColumn("updated_at", "integer", (column) =>
+			column.notNull().defaultTo(0),
+		)
 		.addPrimaryKeyConstraint("versuses_pk", ["chat_id", "id"])
 		.addForeignKeyConstraint("versuses_chat_id_fk", ["chat_id"], "chats", [
 			"id",
 		])
 		.execute();
+
+	try {
+		await database.schema
+			.alterTable("versuses")
+			.addColumn("updated_at", "integer", (column) =>
+				column.notNull().defaultTo(0),
+			)
+			.execute();
+	} catch {
+		// Existing databases may already have this column.
+	}
 
 	await database.schema
 		.createTable("versus_options")
