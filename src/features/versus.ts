@@ -234,8 +234,7 @@ async function showVersusList(ctx: Context, chatId: number, ownerId: number) {
 		return;
 	}
 
-	await ctx.reply(list.text, {
-		parse_mode: "HTML",
+	await ctx.replyWithRichMessage(list.message, {
 		reply_markup: list.keyboard,
 	});
 }
@@ -247,8 +246,7 @@ async function editVersusList(ctx: Context, chatId: number, ownerId: number) {
 		return;
 	}
 
-	await ctx.editMessageText(list.text, {
-		parse_mode: "HTML",
+	await ctx.editMessageText(list.message, {
 		reply_markup: list.keyboard,
 	});
 }
@@ -298,7 +296,7 @@ async function createVersusList(ctx: Context, chatId: number, ownerId: number) {
 	}
 
 	return {
-		text: formatVersusStandings(optionsByVersusId),
+		message: createVersusStandingsMessage(optionsByVersusId),
 		keyboard,
 	};
 }
@@ -610,13 +608,21 @@ function getOptionsByScore(options: VersusOption[]) {
 	});
 }
 
-function formatVersusStandings(optionsByVersusId: Map<string, VersusOption[]>) {
-	const scoresByName = new Map<string, number>();
+function createVersusStandingsMessage(
+	optionsByVersusId: Map<string, VersusOption[]>,
+) {
+	const matrix = createVersusMatrix(optionsByVersusId);
+	return {
+		markdown: formatVersusMatrixTable(matrix),
+	};
+}
+
+function createVersusMatrix(optionsByVersusId: Map<string, VersusOption[]>) {
+	const playerNames = new Set<string>();
+	const winsByPlayer = new Map<string, Map<string, number>>();
 	for (const options of optionsByVersusId.values()) {
 		for (const option of options) {
-			if (!scoresByName.has(option.label)) {
-				scoresByName.set(option.label, 0);
-			}
+			playerNames.add(option.label);
 		}
 
 		const winnerIndex = getUniqueWinnerIndex(options);
@@ -627,38 +633,102 @@ function formatVersusStandings(optionsByVersusId: Map<string, VersusOption[]>) {
 		const winner = options.find(
 			(option) => option.option_index === winnerIndex,
 		);
-		if (winner) {
-			scoresByName.set(winner.label, (scoresByName.get(winner.label) ?? 0) + 1);
+		if (!winner) {
+			continue;
 		}
-	}
 
-	const standings = [...scoresByName.entries()].sort(
-		([leftName, leftScore], [rightName, rightScore]) => {
-			const scoreDifference = rightScore - leftScore;
-			if (scoreDifference !== 0) {
-				return scoreDifference;
+		const winsAgainst =
+			winsByPlayer.get(winner.label) ?? new Map<string, number>();
+		for (const option of options) {
+			if (option.option_index === winner.option_index) {
+				continue;
 			}
 
-			return leftName.localeCompare(rightName);
-		},
+			winsAgainst.set(option.label, (winsAgainst.get(option.label) ?? 0) + 1);
+		}
+		winsByPlayer.set(winner.label, winsAgainst);
+	}
+
+	const players = [...playerNames].map((name) => ({
+		name,
+		total: [...(winsByPlayer.get(name)?.values() ?? [])].reduce(
+			(total, score) => total + score,
+			0,
+		),
+	}));
+	players.sort((left, right) => {
+		const scoreDifference = right.total - left.total;
+		if (scoreDifference !== 0) {
+			return scoreDifference;
+		}
+
+		return left.name.localeCompare(right.name);
+	});
+
+	return {
+		players,
+		winsByPlayer,
+	};
+}
+
+function formatVersusMatrixTable(
+	matrix: ReturnType<typeof createVersusMatrix>,
+) {
+	const highScore = matrix.players.at(0)?.total ?? 0;
+	const highScorePlayers = matrix.players.filter(
+		(player) => player.total === highScore,
 	);
-	const highScore = standings.at(0)?.[1] ?? 0;
-	const highScoreNames = standings
-		.filter(([, score]) => score === highScore)
-		.map(([name]) => name);
 	const winnerName =
-		highScore > 0 && highScoreNames.length === 1 ? highScoreNames[0] : null;
+		highScore > 0 && highScorePlayers.length === 1
+			? highScorePlayers[0].name
+			: null;
+	const rows = [
+		["Player", ...matrix.players.map((player) => player.name), "Total"],
+		...matrix.players.map((rowPlayer) => [
+			formatPlayerName(rowPlayer.name, winnerName),
+			...matrix.players.map((columnPlayer) => {
+				if (rowPlayer.name === columnPlayer.name) {
+					return "-";
+				}
 
-	return standings
-		.map(([name, score]) => {
-			const icon =
-				name === winnerName
-					? LIST_WINNER_ICON_CUSTOM_EMOJI_ID
-					: NON_WINNER_ICON_CUSTOM_EMOJI_ID;
+				return String(
+					matrix.winsByPlayer.get(rowPlayer.name)?.get(columnPlayer.name) ?? 0,
+				);
+			}),
+			String(rowPlayer.total),
+		]),
+	];
 
-			return `${formatCustomEmoji(icon, name === winnerName ? "👑" : "➖")} ${score} ${escapeHtml(name)}`;
-		})
-		.join("\n");
+	return [
+		formatMarkdownTableRow(rows[0]),
+		formatMarkdownTableSeparator(rows[0].length),
+		...rows.slice(1).map(formatMarkdownTableRow),
+	].join("\n");
+}
+
+function formatPlayerName(name: string, winnerName: string | null) {
+	const isWinner = name === winnerName;
+	const icon = isWinner
+		? LIST_WINNER_ICON_CUSTOM_EMOJI_ID
+		: NON_WINNER_ICON_CUSTOM_EMOJI_ID;
+
+	return `${formatRichCustomEmoji(icon, isWinner ? "👑" : "➖")} ${escapeMarkdownTableCell(name)}`;
+}
+
+function formatMarkdownTableRow(cells: string[]) {
+	return `| ${cells.map(escapeMarkdownTablePipes).join(" | ")} |`;
+}
+
+function formatMarkdownTableSeparator(cellCount: number) {
+	return `| ${Array.from({ length: cellCount }, () => "---").join(" | ")} |`;
+}
+
+function escapeMarkdownTableCell(value: string) {
+	return value.replaceAll("\\", "\\\\").replaceAll("\n", " ");
+}
+
+function escapeMarkdownTablePipes(value: string) {
+	return value.replaceAll("|", "\\|");
 }
 
 function formatScores(scores: number[]) {
@@ -678,6 +748,10 @@ function formatRenameSuccess(oldName: string, newName: string) {
 
 function formatCustomEmoji(emojiId: string, fallback: string) {
 	return `<tg-emoji emoji-id="${emojiId}">${fallback}</tg-emoji>`;
+}
+
+function formatRichCustomEmoji(emojiId: string, fallback: string) {
+	return `<img src="tg://emoji?id=${emojiId}" alt="${fallback}"/>`;
 }
 
 function parseEditCommand(command: ParsedCommand) {
