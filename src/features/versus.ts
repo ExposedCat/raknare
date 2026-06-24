@@ -4,6 +4,15 @@ import type { Context } from "../bot.ts";
 
 const CALLBACK_PREFIX = "versus";
 const WINNER_ICON_CUSTOM_EMOJI_ID = "5294459099776294215";
+const LIST_WINNER_ICON_CUSTOM_EMOJI_ID = "5294339051145403287";
+const NON_WINNER_ICON_CUSTOM_EMOJI_ID = "5458388458047281459";
+const INCREMENT_ICON_CUSTOM_EMOJI_ID = "5321366563079595431";
+const DECREMENT_ICON_CUSTOM_EMOJI_ID = "5321288244350951776";
+const BACK_ICON_CUSTOM_EMOJI_ID = "5292115486446723323";
+const RENAME_ICON_CUSTOM_EMOJI_ID = "5294484560342424687";
+const DELETE_ICON_CUSTOM_EMOJI_ID = "5307659638810877853";
+const SUCCESS_ICON_CUSTOM_EMOJI_ID = "5308041633202182757";
+const ICON_ONLY_BUTTON_TEXT = "\u200B";
 
 type ParsedCommand = {
 	command: string;
@@ -28,7 +37,7 @@ type VersusDetails = {
 };
 
 type ScoreCallbackData = {
-	action: "arm" | "increment" | "decrement";
+	action: "increment" | "decrement";
 	ownerId: number;
 	versusId: string;
 	optionIndex: number;
@@ -36,7 +45,7 @@ type ScoreCallbackData = {
 
 type CallbackData =
 	| {
-			action: "show";
+			action: "show" | "noop" | "back";
 			ownerId: number;
 			versusId: string;
 	  }
@@ -46,6 +55,7 @@ type InlineKeyboardButtonWithIcon = {
 	text: string;
 	callback_data: string;
 	icon_custom_emoji_id?: string;
+	style?: "primary";
 };
 
 type InlineKeyboardMarkupWithIcons = {
@@ -61,7 +71,15 @@ versusComposer.on("message:text", async (ctx, next) => {
 	}
 
 	const parsedCommand = parseCommand(ctx.message.text);
-	if (!parsedCommand || parsedCommand.command !== "versus") {
+	if (!parsedCommand) {
+		return next();
+	}
+
+	if (await handleOptionsCommand(ctx, chatId, parsedCommand)) {
+		return;
+	}
+
+	if (parsedCommand.command !== "versus") {
 		return next();
 	}
 
@@ -96,19 +114,21 @@ versusComposer.on("callback_query:data", async (ctx, next) => {
 		return;
 	}
 
-	if (data.action === "arm") {
-		await editVersusDetails(
-			ctx,
-			chatId,
-			data.ownerId,
-			data.versusId,
-			data.optionIndex,
-		);
-		await ctx.answerCallbackQuery(ctx.t("versus-click-again"));
+	if (data.action === "noop") {
+		await ctx.answerCallbackQuery();
 		return;
 	}
 
-	await updateScore(ctx, chatId, data, data.action === "increment" ? 1 : -1);
+	if (data.action === "back") {
+		await editVersusList(ctx, chatId, data.ownerId);
+		await ctx.answerCallbackQuery();
+		return;
+	}
+
+	if ("optionIndex" in data) {
+		await updateScore(ctx, chatId, data, data.action === "increment" ? 1 : -1);
+		return;
+	}
 });
 
 function parseCommand(text: string): ParsedCommand | null {
@@ -116,7 +136,12 @@ function parseCommand(text: string): ParsedCommand | null {
 		return null;
 	}
 
-	const [rawCommand = "", ...args] = text.trim().slice(1).split(/\s+/);
+	const match = text.trimEnd().match(/^\/(\S+)(?:\s+([\s\S]*))?$/);
+	if (!match) {
+		return null;
+	}
+
+	const [, rawCommand = "", args = ""] = match;
 	const [command] = rawCommand.split("@");
 	if (!command) {
 		return null;
@@ -124,28 +149,36 @@ function parseCommand(text: string): ParsedCommand | null {
 
 	return {
 		command,
-		args: args.join(" "),
+		args,
 	};
 }
 
 function parseVersusArgs(args: string): ParsedVersusArgs | null {
-	const parts = args.trim().split(/\s+/);
-	if (parts.length < 2) {
+	const lines = args
+		.trim()
+		.split(/\r?\n/)
+		.map((line) => line.trim())
+		.filter(Boolean);
+
+	if (lines.length < 2) {
 		return null;
 	}
 
-	const options = parts
-		.at(-1)
-		?.split(",")
-		.map((option) => option.trim())
-		.filter(Boolean);
-	const name = parts.slice(0, -1).join(" ");
+	const [name = "", ...optionLines] = lines;
+	const options = parseOptions(optionLines.join("\n"));
 
-	if (!name || !options || options.length < 2) {
+	if (!name || options.length < 2) {
 		return null;
 	}
 
 	return { name, options };
+}
+
+function parseOptions(options: string) {
+	return options
+		.split(",")
+		.map((option) => option.trim())
+		.filter(Boolean);
 }
 
 async function createVersus(
@@ -195,6 +228,32 @@ function createVersusId() {
 }
 
 async function showVersusList(ctx: Context, chatId: number, ownerId: number) {
+	const list = await createVersusList(ctx, chatId, ownerId);
+	if (!list) {
+		await ctx.reply(ctx.t("versus-empty"));
+		return;
+	}
+
+	await ctx.reply(list.text, {
+		parse_mode: "HTML",
+		reply_markup: list.keyboard,
+	});
+}
+
+async function editVersusList(ctx: Context, chatId: number, ownerId: number) {
+	const list = await createVersusList(ctx, chatId, ownerId);
+	if (!list) {
+		await ctx.editMessageText(ctx.t("versus-empty"));
+		return;
+	}
+
+	await ctx.editMessageText(list.text, {
+		parse_mode: "HTML",
+		reply_markup: list.keyboard,
+	});
+}
+
+async function createVersusList(ctx: Context, chatId: number, ownerId: number) {
 	const versuses = await ctx.database
 		.selectFrom("versuses")
 		.select(["id", "name"])
@@ -203,13 +262,26 @@ async function showVersusList(ctx: Context, chatId: number, ownerId: number) {
 		.execute();
 
 	if (versuses.length === 0) {
-		await ctx.reply(ctx.t("versus-empty"));
-		return;
+		return null;
+	}
+
+	const options = await ctx.database
+		.selectFrom("versus_options")
+		.select(["versus_id", "option_index", "label", "score"])
+		.where("chat_id", "=", chatId)
+		.orderBy("option_index")
+		.execute();
+	const optionsByVersusId = new Map<string, VersusOption[]>();
+	for (const option of options) {
+		const versusOptions = optionsByVersusId.get(option.versus_id) ?? [];
+		versusOptions.push(option);
+		optionsByVersusId.set(option.versus_id, versusOptions);
 	}
 
 	const keyboard = new InlineKeyboard();
 	for (const versus of versuses) {
-		const scores = await getScores(ctx, chatId, versus.id);
+		const scores =
+			optionsByVersusId.get(versus.id)?.map((option) => option.score) ?? [];
 		keyboard
 			.text(
 				ctx.t("versus-list-button", {
@@ -225,10 +297,10 @@ async function showVersusList(ctx: Context, chatId: number, ownerId: number) {
 			.row();
 	}
 
-	await ctx.reply(ctx.t("versus-title"), {
-		parse_mode: "HTML",
-		reply_markup: keyboard,
-	});
+	return {
+		text: formatVersusStandings(optionsByVersusId),
+		keyboard,
+	};
 }
 
 async function editVersusDetails(
@@ -236,7 +308,6 @@ async function editVersusDetails(
 	chatId: number,
 	ownerId: number,
 	versusId: string,
-	armedOptionIndex?: number,
 ) {
 	const details = await getVersusDetails(ctx, chatId, versusId);
 	if (!details) {
@@ -246,13 +317,87 @@ async function editVersusDetails(
 
 	await ctx.editMessageText(formatVersusDetails(ctx, details), {
 		parse_mode: "HTML",
-		reply_markup: createOptionsKeyboard(
-			ctx,
-			ownerId,
-			details,
-			armedOptionIndex,
-		),
+		reply_markup: createOptionsKeyboard(ctx, ownerId, details),
 	});
+}
+
+async function handleOptionsCommand(
+	ctx: Context,
+	chatId: number,
+	command: ParsedCommand,
+) {
+	const renameCommand = parseEditCommand(command);
+	if (renameCommand) {
+		const newName = renameCommand.name.trim();
+		if (!newName) {
+			await ctx.reply(ctx.t("versus-rename-usage"));
+			return true;
+		}
+
+		const oldName = await getVersusName(ctx, chatId, renameCommand.versusId);
+		if (!oldName) {
+			await ctx.reply(ctx.t("versus-not-found"));
+			return true;
+		}
+
+		const result = await renameVersus(
+			ctx,
+			chatId,
+			renameCommand.versusId,
+			newName,
+		);
+		if (Number(result.numUpdatedRows) === 0) {
+			await ctx.reply(ctx.t("versus-not-found"));
+			return true;
+		}
+
+		await ctx.reply(formatRenameSuccess(oldName, newName), {
+			parse_mode: "HTML",
+		});
+		return true;
+	}
+
+	const deleteVersusId = parseRemoveCommand(command);
+	if (!deleteVersusId) {
+		return false;
+	}
+
+	const result = await deleteVersus(ctx, chatId, deleteVersusId);
+	if (Number(result.numDeletedRows) === 0) {
+		await ctx.reply(ctx.t("versus-not-found"));
+		return true;
+	}
+
+	await ctx.reply(ctx.t("versus-deleted"));
+	return true;
+}
+
+async function renameVersus(
+	ctx: Context,
+	chatId: number,
+	versusId: string,
+	name: string,
+) {
+	return await ctx.database
+		.updateTable("versuses")
+		.set({
+			name,
+			updated_at: Date.now(),
+		})
+		.where("chat_id", "=", chatId)
+		.where("id", "=", versusId)
+		.executeTakeFirst();
+}
+
+async function getVersusName(ctx: Context, chatId: number, versusId: string) {
+	const versus = await ctx.database
+		.selectFrom("versuses")
+		.select("name")
+		.where("chat_id", "=", chatId)
+		.where("id", "=", versusId)
+		.executeTakeFirst();
+
+	return versus?.name ?? null;
 }
 
 async function updateScore(
@@ -300,31 +445,25 @@ async function updateScore(
 
 	await ctx.editMessageText(formatVersusDetails(ctx, details), {
 		parse_mode: "HTML",
-		reply_markup: createOptionsKeyboard(
-			ctx,
-			data.ownerId,
-			details,
-			data.optionIndex,
-			delta === 1 ? "decrement" : "increment",
-		),
+		reply_markup: createOptionsKeyboard(ctx, data.ownerId, details),
 	});
-	await ctx.answerCallbackQuery(
-		delta === 1
-			? ctx.t("versus-click-again-decrease")
-			: ctx.t("versus-click-again"),
-	);
+	await ctx.answerCallbackQuery();
 }
 
-async function getScores(ctx: Context, chatId: number, versusId: string) {
-	const options = await ctx.database
-		.selectFrom("versus_options")
-		.select("score")
-		.where("chat_id", "=", chatId)
-		.where("versus_id", "=", versusId)
-		.orderBy("option_index")
-		.execute();
+async function deleteVersus(ctx: Context, chatId: number, versusId: string) {
+	return await ctx.database.transaction().execute(async (transaction) => {
+		await transaction
+			.deleteFrom("versus_options")
+			.where("chat_id", "=", chatId)
+			.where("versus_id", "=", versusId)
+			.execute();
 
-	return options.map((option) => option.score);
+		return await transaction
+			.deleteFrom("versuses")
+			.where("chat_id", "=", chatId)
+			.where("id", "=", versusId)
+			.executeTakeFirst();
+	});
 }
 
 async function getVersusDetails(
@@ -363,6 +502,7 @@ function formatVersusDetails(ctx: Context, details: VersusDetails) {
 		ctx.t("versus-score-line", {
 			entries: formatScoreEntries(ctx, details.options),
 		}),
+		formatVersusOptions(details.id),
 	].join("\n\n");
 }
 
@@ -378,31 +518,83 @@ function createOptionsKeyboard(
 	ctx: Context,
 	ownerId: number,
 	details: VersusDetails,
-	armedOptionIndex?: number,
-	armedAction: "increment" | "decrement" = "increment",
 ): InlineKeyboardMarkupWithIcons {
 	const winnerIndex = getUniqueWinnerIndex(details.options);
 	const inlineKeyboard: InlineKeyboardButtonWithIcon[][] = [];
 	for (const option of getOptionsByScore(details.options)) {
-		const button: InlineKeyboardButtonWithIcon = {
-			text: ctx.t("versus-option-button", {
+		const winnerButton: InlineKeyboardButtonWithIcon = {
+			text: ICON_ONLY_BUTTON_TEXT,
+			callback_data: createCallbackData({
+				action: "noop",
+				ownerId,
+				versusId: details.id,
+			}),
+			icon_custom_emoji_id:
+				option.option_index === winnerIndex
+					? WINNER_ICON_CUSTOM_EMOJI_ID
+					: NON_WINNER_ICON_CUSTOM_EMOJI_ID,
+		};
+		const optionButton: InlineKeyboardButtonWithIcon = {
+			text: ctx.t("versus-option-name-button", {
 				name: option.label,
+			}),
+			callback_data: createCallbackData({
+				action: "noop",
+				ownerId,
+				versusId: details.id,
+			}),
+			style: "primary",
+		};
+		const scoreButton: InlineKeyboardButtonWithIcon = {
+			text: ctx.t("versus-option-score-button", {
 				score: option.score,
 			}),
 			callback_data: createCallbackData({
-				action: option.option_index === armedOptionIndex ? armedAction : "arm",
+				action: "noop",
 				ownerId,
 				versusId: details.id,
-				optionIndex: option.option_index,
 			}),
+			style: "primary",
 		};
 
-		if (option.option_index === winnerIndex) {
-			button.icon_custom_emoji_id = WINNER_ICON_CUSTOM_EMOJI_ID;
-		}
-
-		inlineKeyboard.push([button]);
+		inlineKeyboard.push([
+			winnerButton,
+			optionButton,
+			scoreButton,
+			{
+				text: ICON_ONLY_BUTTON_TEXT,
+				callback_data: createCallbackData({
+					action: "increment",
+					ownerId,
+					versusId: details.id,
+					optionIndex: option.option_index,
+				}),
+				icon_custom_emoji_id: INCREMENT_ICON_CUSTOM_EMOJI_ID,
+			},
+			{
+				text: ICON_ONLY_BUTTON_TEXT,
+				callback_data: createCallbackData({
+					action: "decrement",
+					ownerId,
+					versusId: details.id,
+					optionIndex: option.option_index,
+				}),
+				icon_custom_emoji_id: DECREMENT_ICON_CUSTOM_EMOJI_ID,
+			},
+		]);
 	}
+
+	inlineKeyboard.push([
+		{
+			text: "List",
+			callback_data: createCallbackData({
+				action: "back",
+				ownerId,
+				versusId: details.id,
+			}),
+			icon_custom_emoji_id: BACK_ICON_CUSTOM_EMOJI_ID,
+		},
+	]);
 
 	return { inline_keyboard: inlineKeyboard };
 }
@@ -418,12 +610,97 @@ function getOptionsByScore(options: VersusOption[]) {
 	});
 }
 
+function formatVersusStandings(optionsByVersusId: Map<string, VersusOption[]>) {
+	const scoresByName = new Map<string, number>();
+	for (const options of optionsByVersusId.values()) {
+		for (const option of options) {
+			if (!scoresByName.has(option.label)) {
+				scoresByName.set(option.label, 0);
+			}
+		}
+
+		const winnerIndex = getUniqueWinnerIndex(options);
+		if (winnerIndex === null) {
+			continue;
+		}
+
+		const winner = options.find(
+			(option) => option.option_index === winnerIndex,
+		);
+		if (winner) {
+			scoresByName.set(winner.label, (scoresByName.get(winner.label) ?? 0) + 1);
+		}
+	}
+
+	const standings = [...scoresByName.entries()].sort(
+		([leftName, leftScore], [rightName, rightScore]) => {
+			const scoreDifference = rightScore - leftScore;
+			if (scoreDifference !== 0) {
+				return scoreDifference;
+			}
+
+			return leftName.localeCompare(rightName);
+		},
+	);
+	const highScore = standings.at(0)?.[1] ?? 0;
+	const highScoreNames = standings
+		.filter(([, score]) => score === highScore)
+		.map(([name]) => name);
+	const winnerName =
+		highScore > 0 && highScoreNames.length === 1 ? highScoreNames[0] : null;
+
+	return standings
+		.map(([name, score]) => {
+			const icon =
+				name === winnerName
+					? LIST_WINNER_ICON_CUSTOM_EMOJI_ID
+					: NON_WINNER_ICON_CUSTOM_EMOJI_ID;
+
+			return `${formatCustomEmoji(icon, name === winnerName ? "👑" : "➖")} ${score} ${escapeHtml(name)}`;
+		})
+		.join("\n");
+}
+
 function formatScores(scores: number[]) {
 	return scores.join(":");
 }
 
+function formatVersusOptions(versusId: string) {
+	return [
+		`${formatCustomEmoji(RENAME_ICON_CUSTOM_EMOJI_ID, "✏️")} Rename <code>/e${versusId}</code> NAME`,
+		`${formatCustomEmoji(DELETE_ICON_CUSTOM_EMOJI_ID, "🗑️")} Delete <code>/rm${versusId}</code>`,
+	].join("\n");
+}
+
+function formatRenameSuccess(oldName: string, newName: string) {
+	return `${formatCustomEmoji(SUCCESS_ICON_CUSTOM_EMOJI_ID, "✔️")} Renamed "${escapeHtml(oldName)}" to "${escapeHtml(newName)}"`;
+}
+
+function formatCustomEmoji(emojiId: string, fallback: string) {
+	return `<tg-emoji emoji-id="${emojiId}">${fallback}</tg-emoji>`;
+}
+
+function parseEditCommand(command: ParsedCommand) {
+	if (!command.command.startsWith("e") || command.command.length === 1) {
+		return null;
+	}
+
+	return {
+		versusId: command.command.slice(1),
+		name: command.args,
+	};
+}
+
+function parseRemoveCommand(command: ParsedCommand) {
+	if (!command.command.startsWith("rm") || command.command.length === 2) {
+		return null;
+	}
+
+	return command.command.slice(2);
+}
+
 function createCallbackData(data: CallbackData) {
-	if (data.action === "show") {
+	if (!("optionIndex" in data)) {
 		return [CALLBACK_PREFIX, data.action, data.ownerId, data.versusId].join(
 			":",
 		);
@@ -449,7 +726,7 @@ function parseCallbackData(data: string): CallbackData | null {
 		return null;
 	}
 
-	if (action === "show") {
+	if (action === "show" || action === "noop" || action === "back") {
 		return {
 			action,
 			ownerId: parsedOwnerId,
@@ -459,7 +736,7 @@ function parseCallbackData(data: string): CallbackData | null {
 
 	const parsedOptionIndex = Number(optionIndex);
 	if (
-		(action !== "arm" && action !== "increment" && action !== "decrement") ||
+		(action !== "increment" && action !== "decrement") ||
 		!Number.isInteger(parsedOptionIndex)
 	) {
 		return null;
